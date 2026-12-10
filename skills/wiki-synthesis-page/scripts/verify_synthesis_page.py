@@ -20,6 +20,10 @@ import io
 import os
 import re
 import sys
+
+from pathlib import Path
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if (p / 'tools/wiki_citations.py').is_file())))
+from tools import wiki_citations as wc
 from collections import Counter, defaultdict
 
 if sys.version_info[0] < 3:
@@ -247,6 +251,9 @@ def check_page(path, verbose=True):
 
     text = read(path)
     fm, body = parse_frontmatter(text)
+    for error in wc.errors(body or '', path):
+        add(FAIL, '引用链接', error)
+
     name = os.path.splitext(os.path.basename(path))[0]
 
     # --- frontmatter ---
@@ -421,9 +428,9 @@ def check_page(path, verbose=True):
         add(WARN, '不确定性', '没标出哪个环节是推断（INFERRED）—— 别把推断伪装成事实')
 
     # --- 来源标注 ---
-    labels = LABEL_RE.findall(body)
+    labels = LABEL_RE.findall(body) + [r['label'] for r in wc.references(body)]
     if not labels:
-        add(FAIL, '来源标注', '正文没有任何 〔〕 位置标注（05 §4.9）')
+        add(FAIL, '来源标注', '正文缺少可点击的文档行号引用（历史标注仍可读取）')
     if HTML_COMMENT_RE.search(body):
         add(FAIL, '来源标注', '残留 HTML 注释式来源 —— 阅读视图不可见，等于没标（05 §4.9）')
 

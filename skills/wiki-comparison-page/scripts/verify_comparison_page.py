@@ -19,6 +19,10 @@ import io
 import os
 import re
 import sys
+
+from pathlib import Path
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if (p / 'tools/wiki_citations.py').is_file())))
+from tools import wiki_citations as wc
 from collections import Counter, defaultdict
 
 if sys.version_info[0] < 3:
@@ -223,13 +227,13 @@ def get_conclusion(body):
 
 def check_anchors(body, level, area, add, allow_empty=True):
     """来源标注检查：〔〕 是否存在、是否残留 HTML 注释。"""
-    labels = LABEL_RE.findall(body)
+    labels = LABEL_RE.findall(body) + [r['label'] for r in wc.references(body)]
     comments = HTML_COMMENT_RE.findall(body)
     if comments:
         add(FAIL, area, '%s 残留 HTML 注释来源 %d 处（阅读视图不可见，改用行内 〔〕）'
             % (level, len(comments)))
     if not labels:
-        add(FAIL, area, '%s没有任何 〔〕 位置标注（04 §4.11）' % level)
+        add(FAIL, area, '%s缺少可点击的文档行号引用（历史标注仍可读取）' % level)
     return labels
 
 
@@ -252,6 +256,9 @@ def check_page(path):
 
     text = read(path)
     fm, body = parse_frontmatter(text)
+    for error in wc.errors(body or '', path):
+        add(FAIL, '引用链接', error)
+
     name = os.path.splitext(os.path.basename(path))[0]
 
     # --- frontmatter ---
@@ -462,7 +469,7 @@ def check_page(path):
                         add(WARN, '判据来源',
                             '维度「%s」的置信度 %r 不在 EXTRACTED / INFERRED 内' % (r[0], conf))
                     out = r[1]
-                    if not re.search(r'(sources/|〔|§|第\s*\d+\s*段)', out):
+                    if not wc.references(out) and not re.search(r'(sources/|〔|§|第\s*\d+\s*段)', out):
                         add(WARN, '判据来源',
                             '维度「%s」的出处看不出具体位置（应含 source 链接或 §/第 N 段）' % r[0])
 

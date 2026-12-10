@@ -19,6 +19,10 @@ import io
 import os
 import re
 import sys
+
+from pathlib import Path
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if (p / 'tools/wiki_citations.py').is_file())))
+from tools import wiki_citations as wc
 from collections import Counter, defaultdict
 
 if sys.version_info[0] < 3:
@@ -357,6 +361,9 @@ def cmd_page(path):
 
     text = read(path)
     fm, body = parse_frontmatter(text)
+    for error in wc.errors(body or '', path):
+        add(FAIL, '引用链接', error)
+
     name = os.path.splitext(os.path.basename(path))[0]
     idx = page_index()
 
@@ -584,7 +591,7 @@ def cmd_page(path):
     # --- 8. 位置标注 ---
     kaku = KAKU_RE.findall(body)
     mdlinks = [u for _, u in MDLINK_RE.findall(body) if 'sources/' in u]
-    total_marks = len(kaku) + len(mdlinks)
+    total_marks = len(kaku) + len(mdlinks) + len(wc.references(body))
 
     same_refs = len(re.findall(r'[（(]同上|[（(]同前|同上\s*§', body))
     if same_refs:
@@ -593,7 +600,7 @@ def cmd_page(path):
             '读者跨节阅读时无法确定「同上」指哪份素材（09 §4.13）' % same_refs)
 
     if total_marks == 0:
-        add(FAIL, '位置标注', '正文没有任何 〔〕 位置标注（09 §4.13）')
+        add(FAIL, '位置标注', '正文缺少可点击的文档行号引用（历史标注仍可读取）')
     else:
         unmarked = []
         for s in [x for x in FULL_ORDER if x in present]:
@@ -603,7 +610,7 @@ def cmd_page(path):
             c = find_section(body, s)
             if c is None or len(strip_marks(c)) < 30:
                 continue
-            if not KAKU_RE.search(c) and not any('sources/' in u for _, u in MDLINK_RE.findall(c)):
+            if not wc.references(c) and not KAKU_RE.search(c) and not any('sources/' in u for _, u in MDLINK_RE.findall(c)):
                 unmarked.append(s)
         if unmarked:
             add(WARN, '位置标注',

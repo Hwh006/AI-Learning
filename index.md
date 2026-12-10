@@ -27,6 +27,10 @@
 
 表中职责、触发条件、错误边界是 Wiki 页型的唯一分类定义；对应 Skill 是字段、章节、执行步骤与校验的唯一写作合同。ingest 时先通读本页确定所有候选页型，再在写任何页面前读取候选 Skill；不要寻找或维护重复的页型规范文件。
 
+## 来源与证据
+
+原文入库先按 [全文框架整理规则](skills/raw-wiki-ingest/references/document-outline.md) 还原作者的主题与分论点，再据本页的页型职责分配证据。新增或修订的依据按 [文档行引用规则](skills/wiki-source-page/references/citation-format.md) 显示文件名与物理行号，保留跳转链接。
+
 ## Wiki生成后的地图同步
 
 已授权的Wiki生成或改写在内容校验后，自动进入 [Wiki生成后同步Map工作流](skills/wiki-generation-map-sync/SKILL.md)：交接实际变更页面，维护已有地图并核对覆盖后完成任务。领域组织和页型职责仍以本页及各页型Skill为准。

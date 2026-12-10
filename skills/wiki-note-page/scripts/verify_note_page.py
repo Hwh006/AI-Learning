@@ -18,6 +18,10 @@ import io
 import os
 import re
 import sys
+
+from pathlib import Path
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if (p / 'tools/wiki_citations.py').is_file())))
+from tools import wiki_citations as wc
 from collections import defaultdict
 
 if sys.version_info[0] < 3:
@@ -251,6 +255,9 @@ def check_page(path):
 
     text = read(path)
     fm, body = parse_frontmatter(text)
+    for error in wc.errors(body or '', path):
+        add(FAIL, '引用链接', error)
+
     name = os.path.splitext(os.path.basename(path))[0]
     prefix = '（旧版）' if in_history(path) else ''
 
@@ -333,7 +340,7 @@ def check_page(path):
                 hfm, _ = parse_frontmatter(read(h))
                 hv = strip_q(hfm.get('version', ''))
                 hm = re.search(r'-v(\d+)\.md$', h)
-                if hv.isdigit() and hv >= ver:
+                if hv.isdigit() and ver.isdigit() and int(hv) >= int(ver):
                     add(FAIL, '版本', '旧版 %s 的 version=%s 不小于当前版 %s —— 版本号倒挂'
                         % (os.path.basename(h), hv, ver))
                 elif hm and not hv:

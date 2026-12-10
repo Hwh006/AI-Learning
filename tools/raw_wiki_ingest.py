@@ -19,15 +19,16 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from tools import wiki_relations
+    from tools import wiki_relations, wiki_document_outline
 except ModuleNotFoundError:
     import wiki_relations
+    import wiki_document_outline
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "outputs/context-engineering/ingest-runs"
 CHUNKER_VERSION = "3"
 SCHEMA_VERSION = "1"
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 HEADING = re.compile(r"(?m)^#{1,6}\s+.+$")
 TIMESTAMP = re.compile(r"(?m)^@[^\n]+?\s+\d{1,2}:\d{2}(?::\d{2})?\s*$")
 SENTENCE_END = re.compile(r"[。！？!?；;]|\.(?=\s|$)")
@@ -289,7 +290,7 @@ def registration(relative: str, digest: str) -> dict[str, Any]:
         if len(frontmatter) < 3 or frontmatter[0].strip():
             continue
         source = re.search(r"(?m)^source_path:\s*(.+?)\s*$", frontmatter[1])
-        hashed = re.search(r"(?m)^sha256:\s*([a-f0-9]{64})\s*$", frontmatter[1])
+        hashed = re.search(r"(?m)^sha256:\s*[\"']?([a-f0-9]{64})[\"']?\s*$", frontmatter[1])
         if source and source.group(1).strip('"\'') == relative:
             matches.append({"page": path.relative_to(ROOT).as_posix(),
                             "sha256": hashed.group(1) if hashed else None})
@@ -391,14 +392,24 @@ def inspect(args: argparse.Namespace) -> dict[str, Any]:
     _, content, directory, manifest, units = load_run(args.source)
     summaries = read_jsonl(directory / "summaries.jsonl")
     errors = audit_run(content, manifest, units, summaries)
+    if manifest["config"]["prompt_version"] != "1" and (directory / "document-outline.json").exists():
+        try:
+            require_outline(directory, manifest)
+        except RuntimeError as exc:
+            errors.append(str(exc))
     if args.unit_id:
         unit = next((item for item in units if item["unit_id"] == args.unit_id), None)
         if unit is None:
             raise ValueError("unknown unit ID")
         locator = unit["locator"]
         return {"unit": unit, "text": content[locator["char_start"]:locator["char_end"]]}
-    status = {item["unit_id"]: item for item in summaries}
+    status = {item["unit_id"]: item for item in summaries
+              if manifest["config"]["prompt_version"] == "1"
+              or item.get("outline_sha256") == manifest.get("outline_sha256")}
     return {"run_dir": str(directory), "mode": manifest["mode"], "registration": manifest["registration"],
+            "semantic_outline_required": manifest["config"]["prompt_version"] != "1",
+            "semantic_outline_path": str(directory / "document-outline.json"),
+            "semantic_outline_recorded": (directory / "document-outline.json").is_file(),
             "unit_count": len(units),
             "summary_count": len(summaries), "coverage_errors": errors,
             "pending_unit_ids": [unit["unit_id"] for unit in units if unit["unit_id"] not in status],
@@ -427,6 +438,9 @@ def audit_run(content: str, manifest: dict[str, Any], units: list[dict[str, Any]
                 or summary.get("prompt_version") != manifest["config"]["prompt_version"]
                 or summary.get("model_id") != manifest["config"]["model_id"]):
             errors.append(f"summary version/status mismatch at {unit_id}")
+        if (manifest["config"]["prompt_version"] != "1"
+                and summary.get("outline_sha256") != manifest.get("outline_sha256")):
+            errors.append(f"stale outline at {unit_id}")
         if not isinstance(summary.get("items"), list):
             errors.append(f"invalid summary items at {unit_id}")
             continue
@@ -434,6 +448,12 @@ def audit_run(content: str, manifest: dict[str, Any], units: list[dict[str, Any]
             if not isinstance(item, dict) or item.get("type") not in ALLOWED_TYPES:
                 errors.append(f"invalid knowledge item at {unit_id}")
                 continue
+            if manifest["config"]["prompt_version"] != "1":
+                ids = item.get("topic_ids")
+                if (not isinstance(ids, list) or not ids
+                        or any(not isinstance(i, str) for i in ids)
+                        or not set(ids).issubset(manifest.get("outline_topic_ids", []))):
+                    errors.append(f"stale outline or unknown topic at {unit_id}")
             if not isinstance(item.get("evidence"), list) or not item["evidence"]:
                 errors.append(f"missing evidence at {unit_id}")
                 continue
@@ -460,6 +480,7 @@ def audit_run(content: str, manifest: dict[str, Any], units: list[dict[str, Any]
 
 def require_ready(content: str, directory: Path, manifest: dict[str, Any],
                   units: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    require_outline(directory, manifest)
     if manifest["status"] != "ready":
         raise RuntimeError("summary index is incomplete; finish or review all units before Wiki planning")
     summaries = read_jsonl(directory / "summaries.jsonl")
@@ -467,6 +488,43 @@ def require_ready(content: str, directory: Path, manifest: dict[str, Any],
     if errors:
         raise RuntimeError("summary index failed audit: " + "; ".join(errors[:5]))
     return summaries
+
+
+def require_outline(directory: Path, manifest: dict[str, Any]) -> dict[str, Any] | None:
+    # Existing v1 runs remain resumable; new preparations use the semantic stage.
+    if manifest["config"]["prompt_version"] == "1":
+        return None
+    path = directory / "document-outline.json"
+    if not path.is_file():
+        raise RuntimeError("record-outline is required before knowledge extraction and Wiki planning")
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if (sha256(path.read_bytes()) != manifest.get("outline_sha256")
+            or value.get("source_sha256") != manifest["source_sha256"]
+            or value.get("page_types_sha256") != wiki_document_outline.page_type_context(ROOT)["sha256"]):
+        raise RuntimeError("semantic outline is stale; review and record-outline again")
+    return value
+
+
+def record_outline(args: argparse.Namespace) -> dict[str, Any]:
+    _, content, directory, manifest, units = load_run(args.source)
+    payload = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
+    starts = line_starts(content)
+    value = wiki_document_outline.validate(payload, content, units,
+                                           lambda text, start, end: locate(text, starts, start, end))
+    contract = wiki_document_outline.page_type_context(ROOT)
+    value.update(source_path=manifest["source_path"], source_sha256=manifest["source_sha256"],
+                 page_types_sha256=contract["sha256"], recorded_at=datetime.now(timezone.utc).isoformat())
+    path = directory / "document-outline.json"
+    if path.exists() and not args.replace:
+        raise ValueError("semantic outline already exists; use --replace for a reviewed correction")
+    write_json(path, value)
+    manifest["outline_sha256"] = sha256(path.read_bytes())
+    manifest["outline_topic_ids"] = [n["id"] for n in value["topics"]]
+    manifest["status"] = "needs_review" if manifest["needs_review_count"] else "mapped"
+    write_json(directory / "manifest.json", manifest)
+    return {"recorded": str(path), "topic_count": len(value["topics"]),
+            "element_count": sum(len(n["elements"]) for n in value["topics"]),
+            "note_candidates": [n["id"] for n in value["topics"] if n["note_assessment"]["eligible"]]}
 
 
 def validate_summary(payload: dict[str, Any], unit: dict[str, Any], content: str) -> dict[str, Any]:
@@ -512,6 +570,7 @@ def validate_summary(payload: dict[str, Any], unit: dict[str, Any], content: str
 
 def record(args: argparse.Namespace) -> dict[str, Any]:
     _, content, directory, manifest, units = load_run(args.source)
+    semantic = require_outline(directory, manifest)
     unit = next((item for item in units if item["unit_id"] == args.unit_id), None)
     if unit is None:
         raise ValueError("unknown unit ID")
@@ -520,6 +579,16 @@ def record(args: argparse.Namespace) -> dict[str, Any]:
     payload = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
     normalized = validate_summary(payload, unit, content)
     normalized["model_id"] = manifest["config"]["model_id"]
+    normalized["prompt_version"] = manifest["config"]["prompt_version"]
+    if semantic is not None:
+        known_topics = {n["id"]: n for n in semantic["topics"]}
+        for item in normalized["items"]:
+            ids = item.get("topic_ids")
+            if (not isinstance(ids, list) or not ids or any(not isinstance(i, str) for i in ids)
+                    or not set(ids).issubset(known_topics)
+                    or any(unit["unit_id"] not in known_topics[i]["unit_ids"] for i in ids)):
+                raise ValueError("every knowledge item needs topic_ids from the semantic outline")
+        normalized["outline_sha256"] = manifest["outline_sha256"]
     path = directory / "summaries.jsonl"
     old = read_jsonl(path)
     old_by_id = {item["unit_id"]: item for item in old}
@@ -528,23 +597,35 @@ def record(args: argparse.Namespace) -> dict[str, Any]:
     old_by_id[args.unit_id] = normalized
     ordered = [old_by_id[item["unit_id"]] for item in units if item["unit_id"] in old_by_id]
     write_jsonl(path, ordered)
-    manifest["summarized_count"] = len(ordered)
-    manifest["status"] = "ready" if len(ordered) == len(units) and not manifest["needs_review_count"] else "summarizing"
+    count = sum(semantic is None or s.get("outline_sha256") == manifest["outline_sha256"] for s in ordered)
+    manifest["summarized_count"] = count
+    manifest["status"] = "ready" if count == len(units) and not manifest["needs_review_count"] else "summarizing"
     write_json(directory / "manifest.json", manifest)
-    return {"recorded": args.unit_id, "summarized_count": len(ordered), "unit_count": len(units),
+    return {"recorded": args.unit_id, "summarized_count": count, "unit_count": len(units),
             "run_status": manifest["status"]}
 
 
 def next_unit(args: argparse.Namespace) -> dict[str, Any]:
     _, content, directory, manifest, units = load_run(args.source)
-    done = {item["unit_id"] for item in read_jsonl(directory / "summaries.jsonl")}
+    contract = wiki_document_outline.page_type_context(ROOT)
+    if manifest["config"]["prompt_version"] != "1" and not (directory / "document-outline.json").exists():
+        return {"stage": "outline_required", "source_path": manifest["source_path"],
+                "instruction": "先用inspect逐单元回读完整原文，按作者路标与分论点生成大纲JSON并record-outline；此时不写总括Wiki。",
+                "page_type_context": contract, "units": units,
+                "output_schema": wiki_document_outline.schema()}
+    semantic = require_outline(directory, manifest)
+    done = {item["unit_id"] for item in read_jsonl(directory / "summaries.jsonl")
+            if semantic is None or item.get("outline_sha256") == manifest["outline_sha256"]}
     for unit in units:
         if unit["unit_id"] not in done and unit["status"] != "needs_review":
             locator = unit["locator"]
             return {"source_path": manifest["source_path"], "source_sha256": manifest["source_sha256"],
+                    "page_type_context": contract,
+                    "document_outline": wiki_document_outline.context_view(semantic, [unit["unit_id"]]),
                     "unit": unit, "text": content[locator["char_start"]:locator["char_end"]],
                     "output_schema": {"unit_id": unit["unit_id"], "summary": "one concise navigation summary",
                                       "items": [{"type": "concept|method|project_design|comparison|process|rule|case|entity_mention|uncertainty",
+                                                 "topic_ids": ["IDs from document-outline topics"],
                                                  "topic": "topic", "statement": "source-attributed claim or clue",
                                                  "quotes": ["continuous verbatim excerpt of at least 8 characters"]}]}}
     return {"result": "no queued units", "run_status": manifest["status"]}
@@ -554,6 +635,11 @@ def outline(args: argparse.Namespace) -> dict[str, Any]:
     _, content, directory, manifest, units = load_run(args.source)
     summaries = {item["unit_id"]: item for item in read_jsonl(directory / "summaries.jsonl")}
     return {"source_path": manifest["source_path"], "source_sha256": manifest["source_sha256"],
+            "note": "Structural units are read ranges, not the author's semantic outline.",
+            "page_type_context": wiki_document_outline.page_type_context(ROOT),
+            "semantic_outline": json.loads((directory / "document-outline.json").read_text(encoding="utf-8"))
+            if (directory / "document-outline.json").exists() else None,
+            "semantic_output_schema": wiki_document_outline.schema(),
             "classification_reason": manifest["classification_reason"], "mode": manifest["mode"],
             "units": [{"unit_id": unit["unit_id"], "heading_path": unit["heading_path"],
                        "locator": unit["locator"], "token_count": unit["token_count"],
@@ -595,6 +681,7 @@ REQUIRED_INGEST_PAGE_TYPES = {
 def record_plan(args: argparse.Namespace) -> dict[str, Any]:
     _, content, directory, manifest, units = load_run(args.source)
     require_ready(content, directory, manifest, units)
+    semantic = require_outline(directory, manifest)
     payload = json.loads(Path(args.json_file).read_text(encoding="utf-8"))
     pages = payload.get("pages")
     if not isinstance(pages, list) or not pages:
@@ -642,6 +729,10 @@ def record_plan(args: argparse.Namespace) -> dict[str, Any]:
             raise ValueError(f"page {index}: target already exists; use merge or review")
         if action == "merge" and not resolved.exists():
             raise ValueError(f"page {index}: merge target does not exist")
+    if semantic is not None:
+        errors = wiki_document_outline.coverage_errors(payload, semantic)
+        if errors:
+            raise ValueError("semantic coverage invalid: " + "; ".join(errors))
     scan = wiki_relations.retain_strong(wiki_relations.candidates(payload, ROOT),
                                        previous.get("relation_candidates", {}))
     relation_errors = wiki_relations.validate_decisions(payload, scan, ROOT)
@@ -657,6 +748,8 @@ def record_plan(args: argparse.Namespace) -> dict[str, Any]:
             "relations_version": wiki_relations.VERSION, "relation_candidates": scan,
             "verified_baselines": protected,
             "recorded_at": datetime.now(timezone.utc).isoformat()}
+    if semantic is not None:
+        plan.update(outline_sha256=manifest["outline_sha256"], topic_decisions=payload["topic_decisions"])
     write_json(directory / "page-plan.json", plan)
     return {"recorded": str(directory / "page-plan.json"), "page_count": len(pages)}
 
@@ -664,6 +757,7 @@ def record_plan(args: argparse.Namespace) -> dict[str, Any]:
 def verify_plan(args: argparse.Namespace) -> dict[str, Any]:
     _, content, directory, manifest, units = load_run(args.source)
     require_ready(content, directory, manifest, units)
+    semantic = require_outline(directory, manifest)
     path = directory / "page-plan.json"
     if not path.exists():
         raise RuntimeError("no page plan recorded")
@@ -673,6 +767,10 @@ def verify_plan(args: argparse.Namespace) -> dict[str, Any]:
             or plan.get("summary_sha256") != expected_summary_hash):
         raise RuntimeError("page plan is stale; record it again")
     errors = []
+    if semantic is not None:
+        if plan.get("outline_sha256") != manifest["outline_sha256"]:
+            errors.append("page plan has a stale semantic outline")
+        errors.extend(wiki_document_outline.coverage_errors(plan, semantic))
     checked = []
     pages = plan.get("pages", [])
     planned_types = {page.get("page_type") for page in pages if isinstance(page, dict)}
@@ -714,7 +812,8 @@ def verify_plan(args: argparse.Namespace) -> dict[str, Any]:
     else:
         relations = wiki_relations.verify(plan, ROOT)
         errors.extend(relations["errors"])
-    pending = bool(relations and relations["pending_relations"])
+    pending = bool(relations and relations["pending_relations"]) or any(
+        row.get("decision") == "review" for row in plan.get("topic_decisions", []))
     return {"status": "failed" if errors else "needs_review" if pending else "passed",
             "complete": not errors and not pending, "page_count": len(checked),
             "errors": errors, "pages": checked, "relations": relations,
@@ -724,11 +823,13 @@ def verify_plan(args: argparse.Namespace) -> dict[str, Any]:
 def context(args: argparse.Namespace) -> dict[str, Any]:
     _, content, directory, manifest, units = load_run(args.source)
     require_ready(content, directory, manifest, units)
+    semantic = require_outline(directory, manifest)
     if not (directory / "page-plan.json").exists():
         raise RuntimeError("complete summaries and record a page plan before loading Wiki context")
     plan = json.loads((directory / "page-plan.json").read_text(encoding="utf-8"))
     if (plan["source_sha256"] != manifest["source_sha256"]
-            or plan.get("summary_sha256") != sha256((directory / "summaries.jsonl").read_bytes())):
+            or plan.get("summary_sha256") != sha256((directory / "summaries.jsonl").read_bytes())
+            or semantic is not None and plan.get("outline_sha256") != manifest["outline_sha256"]):
         raise RuntimeError("page plan is stale")
     index = next((i for i, unit in enumerate(units) if unit["unit_id"] == args.unit_id), None)
     if index is None:
@@ -739,6 +840,8 @@ def context(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("unit ID is not in the saved evidence plan")
     chosen = units[max(0, index - args.adjacent):min(len(units), index + args.adjacent + 1)]
     return {"source_path": manifest["source_path"], "source_sha256": manifest["source_sha256"],
+            "page_type_context": wiki_document_outline.page_type_context(ROOT),
+            "document_outline": wiki_document_outline.context_view(semantic, [u["unit_id"] for u in chosen]),
             "units": [{"unit": unit,
                        "raw_text": content[unit["locator"]["char_start"]:unit["locator"]["char_end"]]}
                       for unit in chosen]}
@@ -835,8 +938,12 @@ def main() -> int:
     view.add_argument("--unit-id")
     nxt = sub.add_parser("next", help="get the next unit and model output schema")
     nxt.add_argument("source")
-    out = sub.add_parser("outline", help="list all structural units and indexed topic distribution")
+    out = sub.add_parser("outline", help="show structural ranges, semantic outline and page-type context")
     out.add_argument("source")
+    semantic = sub.add_parser("record-outline", help="validate and record an Agent-authored whole-document outline")
+    semantic.add_argument("source")
+    semantic.add_argument("--json-file", required=True)
+    semantic.add_argument("--replace", action="store_true")
     rec = sub.add_parser("record", help="validate and record a model summary JSON")
     rec.add_argument("source")
     rec.add_argument("--unit-id", required=True)
@@ -872,6 +979,8 @@ def main() -> int:
             result = next_unit(args)
         elif args.command == "outline":
             result = outline(args)
+        elif args.command == "record-outline":
+            result = record_outline(args)
         elif args.command == "record":
             result = record(args)
         elif args.command == "find":

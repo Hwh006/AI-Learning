@@ -18,6 +18,87 @@ class RawWikiIngestTest(unittest.TestCase):
     def setUpClass(cls):
         cls.encoding = workflow.tokenize("o200k_base")
 
+    @staticmethod
+    def business_outline(units):
+        return {"author_goal": "说明业务目标和执行前提", "reviewed_unit_ids": [u["unit_id"] for u in units],
+                "topics": [{"id": "business-rules", "parent_id": None, "title": "业务前提",
+                    "kind": "topic", "basis": "explicit", "structure_reason": "原文分别陈述目标与审批前提",
+                    "summary": "确认目标，审批通过后执行", "unit_ids": [u["unit_id"] for u in units],
+                    "quotes": ["业务先确认目标。"],
+                    "elements": [{"id": "goal", "kind": "condition", "content": "先确认目标", "quotes": ["业务先确认目标。"]},
+                                 {"id": "execution", "kind": "condition", "content": "审批后执行", "quotes": ["审批通过后才能执行。"]}],
+                    "wiki_candidates": [], "note_assessment": {"eligible": False, "reason": "仅具体规则，未展开可迁移行动方法"}}],
+                "relations": [], "uncertainties": []}
+
+    def test_outline_requires_full_read_and_exact_evidence(self):
+        content = "# 目标\n业务先确认目标。\n# 流程\n审批通过后才能执行。\n"
+        _, _, _, units = workflow.make_units(content, "raw/example.md", self.encoding, 5000, 12000)
+        starts = workflow.line_starts(content)
+        locate = lambda text, start, end: workflow.locate(text, starts, start, end)
+        payload = self.business_outline(units)
+        value = workflow.wiki_document_outline.validate(payload, content, units, locate)
+        self.assertEqual(value["topics"][0]["elements"][0]["evidence"][0]["locator"]["line_start"], 2)
+        payload["reviewed_unit_ids"] = [units[0]["unit_id"]]
+        with self.assertRaisesRegex(ValueError, "every source unit"):
+            workflow.wiki_document_outline.validate(payload, content, units, locate)
+        payload = self.business_outline(units)
+        payload["topics"][0]["elements"][1]["quotes"] = ["审批没通过也可以自动执行。"]
+        with self.assertRaisesRegex(ValueError, "missing or ambiguous"):
+            workflow.wiki_document_outline.validate(payload, content, units, locate)
+
+    def test_topic_coverage_cannot_silently_collapse_concepts_into_a_note(self):
+        outline = self.business_outline([{"unit_id": "u1"}])
+        outline["topics"][0]["wiki_candidates"] = [{"page_type": "concept", "question": "前提是什么？", "reason": "陈述机制与规则"}]
+        page = {"target_path": "wiki/notes/概括.md", "page_type": "note", "action": "create"}
+        plan = {"pages": [page]}
+        self.assertTrue(workflow.wiki_document_outline.coverage_errors(plan, outline))
+        plan["topic_decisions"] = [{"topic_id": "business-rules", "decision": "covered", "element_ids": ["goal"],
+                                    "target_paths": [page["target_path"]], "reason": "只用一篇总括笔记"}]
+        errors = workflow.wiki_document_outline.coverage_errors(plan, outline)
+        self.assertTrue(any("every outlined element" in e for e in errors))
+        self.assertTrue(any("not only a generic summary" in e for e in errors))
+        page["page_type"] = "concept"
+        plan["topic_decisions"][0]["element_ids"].append("execution")
+        self.assertEqual(workflow.wiki_document_outline.coverage_errors(plan, outline), [])
+
+    def test_outline_stage_injects_page_roles_and_invalidates_old_extraction(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            raw = root / "raw/example.md"
+            raw.parent.mkdir()
+            raw.write_text("# 目标\n业务先确认目标。\n# 流程\n审批通过后才能执行。\n")
+            (root / "wiki/sources").mkdir(parents=True)
+            (root / "index.md").write_text((MODULE_PATH.parents[1] / "index.md").read_text())
+            with patch.object(workflow, "ROOT", root), patch.object(workflow, "RUNS", root / "runs"):
+                workflow.prepare(SimpleNamespace(source="raw/example.md", encoding="o200k_base", chunk_tokens=5000,
+                                                  model_tokens=12000, model_id="outline-test"))
+                response = workflow.next_unit(SimpleNamespace(source="raw/example.md"))
+                self.assertEqual(response["stage"], "outline_required")
+                self.assertIn("wiki/concepts/", response["page_type_context"]["definitions_markdown"])
+                _, _, directory, _, units = workflow.load_run("raw/example.md")
+                summary = root / "summary.json"
+                summary.write_text(json.dumps({"unit_id": units[0]["unit_id"], "summary": "目标", "items": [
+                    {"type": "rule", "topic": "目标", "topic_ids": ["business-rules"],
+                     "statement": "先确认目标", "quotes": ["业务先确认目标。"]}]}))
+                args = SimpleNamespace(source="raw/example.md", unit_id=units[0]["unit_id"], json_file=str(summary), replace=False)
+                with self.assertRaisesRegex(RuntimeError, "record-outline is required"):
+                    workflow.record(args)
+                outline_file = root / "outline.json"
+                payload = self.business_outline(units)
+                outline_file.write_text(json.dumps(payload))
+                workflow.record_outline(SimpleNamespace(source=args.source, json_file=str(outline_file), replace=False))
+                workflow.record(args)
+                payload["author_goal"] = "修正后的全文目标"
+                outline_file.write_text(json.dumps(payload))
+                workflow.record_outline(SimpleNamespace(source=args.source, json_file=str(outline_file), replace=True))
+                response = workflow.next_unit(SimpleNamespace(source=args.source))
+                self.assertEqual(response["unit"]["unit_id"], units[0]["unit_id"])
+                self.assertEqual(response["document_outline"]["author_goal"], payload["author_goal"])
+                check = workflow.inspect(SimpleNamespace(source=args.source, unit_id=None))
+                self.assertTrue(any("stale outline" in e for e in check["coverage_errors"]))
+                self.assertIn(units[0]["unit_id"], check["pending_unit_ids"])
+                self.assertNotIn("evidence", response["document_outline"]["topics"][0]["elements"][0])
+
     def test_ocr_intermediates_and_aggregates_cannot_start_ingest(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -64,6 +145,17 @@ class RawWikiIngestTest(unittest.TestCase):
                 "image_export": "page_region_crops", "markdown": "document.md"}))
             with self.assertRaisesRegex(ValueError, "intermediate output"):
                 workflow.check_ingest_input(path, "# 第一章\n正文。\n")
+
+    def test_registration_preserves_same_hash_with_yaml_quotes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            page = root / "wiki/sources/example.md"
+            page.parent.mkdir(parents=True)
+            digest = "a" * 64
+            with patch.object(workflow, "ROOT", root), patch.object(workflow, "verify_source", return_value={"status": "passed"}):
+                for value in (digest, f'"{digest}"', f"'{digest}'"):
+                    page.write_text(f'---\nsource_path: "raw/example.md"\nsha256: {value}\n---\n# 原文\n')
+                    self.assertEqual(workflow.registration("raw/example.md", digest)["status"], "same_hash")
 
     def test_structured_document_uses_heading_boundaries(self):
         source = "# 甲\n第一节内容。\n## 乙\n第二节内容。\n# 丙\n第三节内容。\n"
@@ -120,12 +212,16 @@ class RawWikiIngestTest(unittest.TestCase):
                 self.assertEqual(result["mode"], "structured")
                 _, content, directory, manifest, units = workflow.load_run("raw/example.md")
                 self.assertEqual(manifest["status"], "mapped")
+                (root / "index.md").write_text((MODULE_PATH.parents[1] / "index.md").read_text())
+                outline_file = root / "document-outline.json"
+                outline_file.write_text(json.dumps(self.business_outline(units), ensure_ascii=False))
+                workflow.record_outline(SimpleNamespace(source="raw/example.md", json_file=str(outline_file), replace=False))
                 for unit in units:
                     text = content[unit["locator"]["char_start"]:unit["locator"]["char_end"]]
                     quote = "业务先确认目标。" if "目标" in text else "审批通过后才能执行。"
                     summary_file = root / "summary.json"
                     summary_file.write_text(json.dumps({"unit_id": unit["unit_id"], "summary": "导航摘要",
-                        "items": [{"type": "rule", "topic": "业务规则", "statement": quote, "quotes": [quote]}]},
+                        "items": [{"type": "rule", "topic": "业务规则", "topic_ids": ["business-rules"], "statement": quote, "quotes": [quote]}]},
                         ensure_ascii=False), encoding="utf-8")
                     workflow.record(SimpleNamespace(source="raw/example.md", unit_id=unit["unit_id"],
                                                     json_file=str(summary_file), replace=False))
@@ -146,6 +242,9 @@ class RawWikiIngestTest(unittest.TestCase):
                         "target_path": f"wiki/{workflow.PAGE_DIRECTORIES[kind]}/候选.md",
                         "action": "skip", "reason": "该测试原文不支持独立知识页",
                         "evidence_requirements": [{"question": "是否有足够证据？", "unit_ids": [], "coverage": "not_found"}]})
+                payload["topic_decisions"] = [{"topic_id": "business-rules", "decision": "covered",
+                    "element_ids": ["goal", "execution"], "target_paths": ["wiki/sources/example.md"],
+                    "reason": "短原文只有两条具体规则，本测试由来源页承接"}]
                 plan_file.write_text(json.dumps(payload), encoding="utf-8")
                 workflow.record_plan(SimpleNamespace(source="raw/example.md", json_file=str(plan_file)))
                 saved = json.loads((directory / "page-plan.json").read_text())

@@ -11,10 +11,8 @@
 
 段号口径与 verify_source_page.py 一致：「段」= 原文里的一个非空行，空行不计，段号从 1 开始。
 
-两种位置标注自动切换（01 §5.3）：
-- 录音清洗稿（`raw/record_cleaned_markdown/`）：`〔第 14 段「段首十字…」〕`
-- 智能纪要（`raw/Audio_transcript/`，自带 `@说话人 N MM:SS`）：`〔@说话人 1 00:26〕`
-  原文里出现说话人时间戳标题段时自动改用这一档，不再输出段序号。
+默认输出可点击的「文档名，第 N 行」链接，目标为绝对路径 :N；行号计入空行。
+旧段号/时间戳定位仅保留为历史读取辅助，不再作为新输出。
 
 用法
 ----
@@ -31,6 +29,10 @@ import argparse
 import os
 import re
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tools import wiki_citations as wc
+from pathlib import Path
 
 QUOTE_RE = re.compile(r'「([^」]+)」')
 POS_RE = re.compile(r'〔([^〕]+)〕')
@@ -153,10 +155,11 @@ def main():
         print('错误：找不到原文 %s（可用 --raw 指定）' % raw_path, file=sys.stderr)
         return 2
 
-    paras = split_paras(read(raw_path))
-    ts_of, by_stamp = timestamp_index(paras)
-    locator = '智能纪要时间戳' if by_stamp else '段序号'
-    print('原文：%s（%d 段，标位方式：%s）' % (raw_path, len(paras), locator))
+    raw_text = read(raw_path)
+    paras = split_paras(raw_text)
+    doc_title = next((line[2:].strip() for line in raw_text.splitlines() if line.startswith('# ')), None)
+    locator = '文档名、物理行号与点击跳转（空行计入）'
+    print('原文：%s（%d 行，标位方式：%s）' % (raw_path, len(raw_text.splitlines()), locator))
     print('页面：%s' % args.page)
 
     in_quotes_section = False
@@ -175,20 +178,24 @@ def main():
             continue
 
         n_total += 1
-        clean = POS_RE.sub('', line)
+        clean = wc.strip(POS_RE.sub('', line))
         quotes = QUOTE_RE.findall(clean)
         if not quotes:
             out_lines.append(line)
             continue
 
-        if existing_positions_valid(paras, line, ts_of, by_stamp):
+        refs = wc.references(line)
+        if (refs and not wc.errors(line, args.page)
+                and all(wc.target_path(r, args.page) == Path(raw_path).resolve()
+                        and any(r['line'] in wc.quote_lines(raw_text, q) for q in quotes) for r in refs)
+                and not POS_RE.search(line)):
             n_kept += 1
             out_lines.append(line)
             continue
 
         hits = []
         for q in quotes:
-            for i in locate(paras, q):
+            for i in wc.quote_lines(raw_text, q):
                 if i not in hits:
                     hits.append(i)
         hits.sort()
@@ -199,11 +206,11 @@ def main():
             out_lines.append(line)
             continue
 
-        labels = ''.join(label_for(paras, i, ts_of) for i in hits)
+        labels = '；'.join(wc.format_reference(raw_path, i, doc_title) for i in hits)
         if len(hits) > 1:
-            print('  注意：本条命中 %d 段 %s，已全部写入。摘录：%s'
+            print('  注意：本条命中 %d 行 %s，已全部写入。摘录：%s'
                   % (len(hits), hits, quotes[0][:36]))
-        newline = POS_RE.sub('', line).rstrip() + labels
+        newline = wc.strip(POS_RE.sub('', line)).rstrip() + ' ' + labels
         n_filled += 1
         out_lines.append(newline)
 

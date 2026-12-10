@@ -103,6 +103,8 @@ def resolve(target, kind, origin, pages, root, index=None):
     target = unquote(target)
     if urlsplit(target).scheme or target.startswith("//"):
         return None, "", "external"
+    if kind == "markdown":
+        target = re.sub(r":\d+$", "", target)
     name, _, anchor = target.partition("#")
     if not name:
         return origin, anchor, "local"

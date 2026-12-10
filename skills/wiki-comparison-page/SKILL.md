@@ -10,6 +10,8 @@ metadata:
 
 # comparison 对比页（选型解析）
 
+依据引用统一按[依据引用规则](../wiki-source-page/references/citation-format.md)执行：显示参考文档名称、实际行号与可点击的文件行跳转链接。新增或修订内容不再输出段号加段首摘录；以下旧示例若涉及定位格式，均以该规则为准。
+
 ## 一句话定位
 
 comparison 页 = **wiki 的选型解析表**。把两个都能用的候选，按条件解析成「这个场景用哪个」。
@@ -140,23 +142,9 @@ python3 skills/wiki-comparison-page/scripts/verify_comparison_page.py --scan
 - **决策节必须给条件规则。** ❌「需要根据实际业务情况综合判断，建议结合团队能力决定」——读完还是不知道选什么。✅「分支能在开发前列全 → Workflow；列不全 → Agent；两者都有 → 外层 Workflow 包一个 Agent 节点」。
 - **判据来源要逐维度对齐。** 对比表第一列有几个维度，这里就要有几行，一一对应。判据不是素材原话时标 `INFERRED`。
 
-**位置标注形状**（沿用 01 分档，对比页**几乎都是多源**，**必须带来源短名**）：
-
-```markdown
-〔第三天 §一.1〕                                            ← 结构化材料
-〔AI办公助手相关讨论 第 63 段「你看这1234567…」〕             ← 口语转写
-```
-
-段号与段首**不要手工数**：
-
-```bash
-python3 skills/wiki-source-page/scripts/verify_source_page.py \
-  --raw "raw/record_cleaned_markdown/AI办公助手相关讨论.md" --locate "workflow 就是高级版本的RPA"
-```
+判据来源表逐维度给出参考文档的名称、物理行号与跳转链接。定位命令与格式见[依据引用规则](../wiki-source-page/references/citation-format.md)；判据为推导时仍标 `INFERRED` 并给出推导所依赖的位置。
 
 ❌ **不要用 HTML 注释标来源**（`<!-- confidence: EXTRACTED | ... -->`）：阅读视图里不可见，等于没标。
-
-字段与正文结构见本 Skill 的骨架和自检说明；可运行的虚构 source 示例见 `examples/wiki-demo-source.md`。
 
 ### 第 5 步 · 硬自检（不可跳过）
 
@@ -164,7 +152,7 @@ python3 skills/wiki-source-page/scripts/verify_source_page.py \
 python3 skills/wiki-comparison-page/scripts/verify_comparison_page.py --page "wiki/comparisons/Workflow与AI Agent.md"
 ```
 
-脚本机检：frontmatter 必填与废弃字段 / `comparison_type` 枚举 / **节骨架与类型是否匹配** / **第五节是否用错节名** / 一句话结论的禁用语 / 对比表是否有判据列、判据是否为空或占位 / **决策节有没有条件规则、有没有推诿句式** / **判据来源的维度是否与对比表逐行对齐** / 来源标注 `〔〕` 是否存在 / **是否残留 HTML 注释来源** / 相关节链接数与自环 / `[待创建:]` 格式。
+脚本机检：frontmatter 必填与废弃字段 / `comparison_type` 枚举 / **节骨架与类型是否匹配** / **第五节是否用错节名** / 一句话结论的禁用语 / 对比表是否有判据列、判据是否为空或占位 / **决策节有没有条件规则、有没有推诿句式** / **判据来源的维度是否与对比表逐行对齐** / 文档行号引用是否存在且有效 / **是否残留 HTML 注释来源** / 相关节链接数与自环 / `[待创建:]` 格式。
 
 **有 FAIL 就必须修完再交付，不许带着 FAIL 收工。** 修好重跑，退出码 0 才算完。
 
@@ -217,7 +205,7 @@ python3 skills/wiki-comparison-page/scripts/verify_comparison_page.py --dup
 | 对比页 name ≠ 任一方的页名 | 必须是「A 与 B」 |
 | 判据来源逐维度对齐 | 对比表第一列 N 个维度 → 来源表 N 行 |
 | 判据不是原话就标 INFERRED | 素材给差异、没给判据表述，是常态 |
-| 来源必须可见 | 行内 `〔〕`，多源页带来源短名；不用 HTML 注释 |
+| 来源必须可见 | 参考文档名、行号及跳转链接；不用 HTML 注释 |
 | 素材的判断要保留 | 讲师说「能用 Workflow 就优先 Workflow」是素材内容，要写；「Agent 更好」是你的评价，不写 |
 
 ## 常见错误
@@ -234,7 +222,7 @@ python3 skills/wiki-comparison-page/scripts/verify_comparison_page.py --dup
 | 对比页「相关」链自己 | 自环，暴露没分清页面身份 | 链 A / B 的 concept 页 |
 | 判据来源与对比表维度对不上 | 有维度的判据无出处 | 逐维度一一对应（脚本 FAIL） |
 | 判据其实是自己推的却标 `EXTRACTED` | 伪造可回溯性 | 标 `INFERRED` + 写推理依据 |
-| 用 HTML 注释标来源 | 阅读视图不可见，等于没标 | 行内 `〔〕`（脚本 FAIL） |
+| 用 HTML 注释标来源 | 阅读视图不可见，等于没标 | 文档行号链接（脚本 FAIL） |
 | 为凑维度硬加行 | 表格变长，分辨力没提高 | 只列有实质差异的维度 |
 | 划界型不写共存接口 | 「什么归谁」写了，落地时两边接不上 | 必写接口 |
 | 从面试资料建对比页 | 推荐答案不等于真实经历 | 归 source / `queries/` |

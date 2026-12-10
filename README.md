@@ -63,6 +63,13 @@ B 站视频复用上述转写环境：`python tools/bilibili_transcribe.py 'http
 
 工具会下载各自的依赖；完整环境和模型不随 Git 仓库分发。OCR 输出、机器转写不等于已校对正文；后续按长文档或入库 Skill 处理。
 
+## Agent 如何处理任务
+
+1. 从 [AGENTS.md](AGENTS.md) 进入，读取与当前任务有关的偏好，并按 [意图体系](intents/README.md) 选择 Skill。Skill 负责内容判断和任务步骤，[工具](tools/README.md) 负责检索、定位、写入记录及校验。
+2. 原文入库时，Agent 先通读材料并保存全文大纲，再逐段定位原文证据，查重并决定每个主题由哪些 Wiki 页面承接。页面校验通过后，更新相关地图并检查覆盖。详见 [入库流程](skills/raw-wiki-ingest/SKILL.md) 和 [Wiki 页型](index.md)。
+3. 学习可从指定材料或知识地图开始。前者沿原材料展开，后者沿专题和关联 Wiki 展开。专题状态记录当前节点、理解证据和待复习点，用于下次续学。使用者授权后，归档实际原文和讨论，并把新增内容交给入库流程。详见 [学习 Skill](skills/wiki-learning/SKILL.md)。
+4. 个人记忆按 [Memory 目录](memory/README.md) 管理。Agent 先查元数据再读关联条目，经使用者确认后写入。
+
 ## 项目里有什么，能帮你做什么
 
 | 内容 | 用途 |

@@ -43,6 +43,10 @@ import os
 import re
 import sys
 
+from pathlib import Path
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if (p / 'tools/wiki_citations.py').is_file())))
+from tools import wiki_citations as wc
+
 # ---------- 常量 ----------
 
 QUOTE_RE = re.compile(r'「([^」]+)」')
@@ -243,46 +247,16 @@ def section_path_at(raw_text, para_index):
 
 def cmd_locate(raw_path, frag):
     text = read(raw_path)
-    paras = split_paras(text)
-    nf = norm(frag)
-    hits = [i for i, p in enumerate(paras, 1) if nf in norm(p)]
-
-    print('原文：%s（%d 段，%d 字符）' % (raw_path, len(paras), len(text)))
-    print('片段：%s' % (frag[:60] + ('…' if len(frag) > 60 else '')))
-    print()
-
+    hits = wc.quote_lines(text, frag)
+    print('原文：%s（%d 行，空行计入）' % (raw_path, len(text.splitlines())))
     if not hits:
-        # 退化匹配：取片段前 20 字再试
-        head = nf[:20]
-        near = [i for i, p in enumerate(paras, 1) if head in norm(p)] if head else []
-        print('FAIL 原文中找不到该片段。')
-        if near:
-            print('      前 20 字命中第 %s 段，可能是摘录与原文有出入（改字/漏字/标点差异）。' % near[0])
-            print('      原文：%s' % paras[near[0] - 1][:120])
-        print()
-        print('提示：摘录必须是原文的连续字符序列。请从原文复制，不要凭记忆写。')
+        print('FAIL 原文中找不到该连续片段；请复制原话，不要改字或修正ASR。')
         return 2
-
-    print('命中 %d 处：' % len(hits))
-    for i in hits:
-        para = paras[i - 1]
-        head10 = para[:10]
-        ts = TS_RE.search(para)
-        print()
-        print('  第 %d 段' % i)
-        print('    可直接粘贴的位置标注：〔第 %d 段「%s…」〕' % (i, head10))
-        # 只有原文真有 ## 级小节时才给标题路径建议；清洗稿通篇只有 H1（无小节），
-        # 对它提「§开篇」是误导——那类素材的正解是段号。
-        if any(lv >= 2 for lv, _, _ in header_lines(text)):
-            path = section_path_at(text, i)
-            print('    §标题路径（外部文章类素材用）：〔§%s〕'
-                  % (' / '.join(path) if path else '开篇'))
-        if ts:
-            print('    该段含时间戳：〔%s〕' % ts.group(0))
-        print('    段首 60 字：%s' % para[:60])
-    print()
+    title = next((line[2:].strip() for line in text.splitlines() if line.startswith('# ')), None)
+    for line in hits:
+        print(wc.format_reference(raw_path, line, title))
     if len(hits) > 1:
-        print('注意：命中多段。请选信息量最高的那一段，或把摘录加长以唯一定位。')
+        print('命中多处；请按上下文选取支持该论断的位置，或加长摘录以唯一定位。')
     return 0
 
 
@@ -328,6 +302,9 @@ def cmd_page(page_path, raw_override):
 
     def add(level, item, msg):
         results.append((level, item, msg))
+
+    for error in wc.errors(body or '', page_path):
+        add(FAIL, '引用链接', error)
 
     print('== 校验 %s ==' % page_path)
 
@@ -421,10 +398,11 @@ def cmd_page(page_path, raw_override):
                 if not re.match(r'^\s*(?:[-*]\s*)?「', line):
                     continue
                 positions = POS_RE.findall(line)
-                clean = POS_RE.sub('', line)
+                refs = wc.references(line)
+                clean = wc.strip(POS_RE.sub('', line))
                 quotes = QUOTE_RE.findall(clean)
 
-                if quotes and not positions:
+                if quotes and not positions and not refs:
                     add(WARN, '证据摘录', '摘录未标位置：%s' % quotes[0][:30])
 
                 for q in quotes:
@@ -438,6 +416,15 @@ def cmd_page(page_path, raw_override):
                         quote_stats['fail'] += 1
                         add(FAIL, '证据摘录', '原文中搜不到（疑似转述或改字）：%s'
                             % q[:60] + ('…' if len(q) > 60 else ''))
+
+                for ref in refs:
+                    same_raw = wc.target_path(ref, page_path) == Path(raw_path).resolve()
+                    supported = any(ref['line'] in wc.quote_lines(raw_text, q) for q in quotes)
+                    if same_raw and supported:
+                        quote_stats['pos_ok'] += 1
+                    else:
+                        quote_stats['pos_fail'] += 1
+                        add(FAIL, '位置标注', '引用文档或起始行不包含本行摘录：%s' % ref['label'])
 
                 # 位置校验
                 for pos in positions:

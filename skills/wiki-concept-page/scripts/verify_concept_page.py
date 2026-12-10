@@ -47,6 +47,10 @@ import glob
 import os
 import re
 import sys
+
+from pathlib import Path
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if (p / 'tools/wiki_citations.py').is_file())))
+from tools import wiki_citations as wc
 from collections import Counter, defaultdict
 
 # ---------- 常量 ----------
@@ -218,6 +222,9 @@ def check_page(page_path, quiet=False):
     def add(level, item, msg):
         results.append((level, item, msg))
 
+    for error in wc.errors(body or '', page_path):
+        add(FAIL, '引用链接', error)
+
     stats = {'pos': 0, 'pos_named': 0, 'links': 0, 'todo_links': 0,
              'sources': 0, 'evidence_rows': 0}
 
@@ -305,14 +312,15 @@ def check_page(page_path, quiet=False):
         add(FAIL, '来源标注',
             '出现 HTML 注释来源（<!-- confidence: ... -->）——阅读视图不可见，等于没标。'
             '改写成行内 〔位置〕（03 §4.15）')
-    positions = POS_RE.findall(body)
+    line_refs = wc.references(body)
+    positions = POS_RE.findall(body) + [r['label'] for r in line_refs]
     stats['pos'] = len(positions)
     stats['pos_named'] = sum(1 for p in positions if p.strip() and not POS_NO_SOURCE_RE.match(p.strip()))
     for marker in PLACEHOLDER_MARKERS:
         if marker in body:
             add(FAIL, '来源标注', '出现占位符「%s」——那不是位置' % marker)
     if not positions:
-        add(WARN, '来源标注', '正文没有任何 〔位置〕 标注，来源不可核')
+        add(WARN, '来源标注', '正文缺少可点击的文档行号引用（历史段号标注仍可读取）')
     elif len(sources) >= 2 and stats['pos_named'] == 0:
         add(WARN, '来源标注',
             '多源页（%d 个来源）但没有任何标注带来源短名，读者无法知道该去哪份 source 核（03 §4.15）'
@@ -459,7 +467,7 @@ def cmd_all():
             print('  %-14s %d 页' % (item, n))
 
     print()
-    print('提示：旧版页面可能没有 concept_type 或使用 HTML 注释记录来源，')
+    print('提示：本库 22 页是旧版规范（无 concept_type、来源用 HTML 注释）的产物，')
     print('      FAIL 集中在 frontmatter 与来源标注属预期。迁移按 03 §4.15 与 §2 执行。')
     return 1 if total_fail else 0
 

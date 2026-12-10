@@ -10,6 +10,8 @@ metadata:
 
 # synthesis 综合页（跨单元全局不变量）
 
+依据引用统一按[依据引用规则](../wiki-source-page/references/citation-format.md)执行：显示参考文档名称、实际行号与可点击的文件行跳转链接。新增或修订内容不再输出段号加段首摘录；以下旧示例若涉及定位格式，均以该规则为准。
+
 ## 一句话定位
 
 synthesis 页 = **wiki 的跨单元全局不变量**，形态是一条**定理**。
@@ -62,7 +64,7 @@ synthesis 页 = **wiki 的跨单元全局不变量**，形态是一条**定理**
 补齐项：
 
 - **已有页面**：`wiki/synthesis/` 现在为空；`wiki/concepts/` 有 22 页，`wiki/sources/` 有 41 页。**第一步永远是回扫 concept 页**，不是读 raw。
-- **取材约束**：前提**必须落在已建 source 页上**。回 `raw/` 只用 01 的 `--locate` 核准原话与段号，**不许从 raw 直接取材**（05 §1）。
+- **取材约束**：前提**必须落在已建 source 页上**。回 `raw/` 只用 01 的 `--locate` 核准原话、文档与实际行号，**不许从 raw 直接取材**（05 §1）。
 - **素材范围**：使用者自行提供的 `raw/` 原文；口语转写中的数值与术语须结合上下文核对。
 
 ---
@@ -131,8 +133,6 @@ python3 skills/wiki-synthesis-page/scripts/verify_synthesis_page.py --probe
 - **反面证据 ≠ 不确定性。** 反面证据指向**外部**（素材反驳我）；不确定性指向**内部**（我哪里推得虚）。两节都必写，别互相抄。
 - **支撑来源表三列全必填**，尤其「撤掉它，结论还成立吗」这一列 —— 这一列就是本 skill 存在的理由。
 
-字段与正文结构见本 Skill 的骨架和自检说明；可运行的虚构 source 示例见 `examples/wiki-demo-source.md`。
-
 ### 第 5 步 · 查重（必做）
 
 ```bash
@@ -153,7 +153,7 @@ python3 skills/wiki-synthesis-page/scripts/verify_synthesis_page.py --dup
 python3 skills/wiki-synthesis-page/scripts/verify_synthesis_page.py --page "wiki/synthesis/知识问答系统的效果上限由上游非模型环节决定.md"
 ```
 
-脚本机检：frontmatter 必填与废弃字段 / **8 节骨架与顺序** / **一句话结论是否可证伪**（禁用语、问句）/ **支撑来源表三列是否齐、「否」的行数是否 ≥2** / **反面证据与适用域是否被占位语糊过** / 论证链是否有推导步骤 / 来源标注 `〔〕` 是否存在 / **是否残留 HTML 注释来源** / 相关节链接数与自环 / `sources` 是否只含 source 页。
+脚本机检：frontmatter 必填与废弃字段 / **8 节骨架与顺序** / **一句话结论是否可证伪**（禁用语、问句）/ **支撑来源表三列是否齐、「否」的行数是否 ≥2** / **反面证据与适用域是否被占位语糊过** / 论证链是否有推导步骤 / 文档行号引用是否存在且有效 / **是否残留 HTML 注释来源** / 相关节链接数与自环 / `sources` 是否只含 source 页。
 
 **有 FAIL 就必须修完再交付，不许带着 FAIL 收工。** 修好重跑，退出码 0 才算完。
 
@@ -190,7 +190,7 @@ python3 skills/wiki-synthesis-page/scripts/verify_synthesis_page.py --page "wiki
 | 不复述单源 | 能在某个 source/concept 页逐字找到 → 那是复述 |
 | 前提落在 source 页上 | 不放 concept、不放 raw |
 | 一条定理一个结论 | 两个结论 → 两页 |
-| 来源标注用 `〔〕` | 行内，可见；不用 HTML 注释 |
+| 来源标注 | 可点击的参考文档名与实际行号；不用 HTML 注释 |
 | 推导一律标 `INFERRED` | 别把推断伪装成事实 |
 | `derived: true` | ingest 跳过本页，避免自证环 |
 
@@ -208,7 +208,7 @@ python3 skills/wiki-synthesis-page/scripts/verify_synthesis_page.py --page "wiki
 | 没有适用域 | 被拿去套不适用的场景 | 单列一节（脚本 FAIL） |
 | 全部标 `EXTRACTED` | 推断伪装成事实 | 推导环节标 `INFERRED` |
 | `sources` 里放 concept 或 raw | 可回溯链断裂 | 只放 source 页（脚本 FAIL） |
-| 用 HTML 注释标来源 | 阅读视图不可见 | 行内 `〔〕`（脚本 FAIL） |
+| 用 HTML 注释标来源 | 阅读视图不可见 | 文档行号链接（脚本 FAIL） |
 | 填 `created` / `updated` | 字段口径分裂 | frontmatter 以 05 §2 为准（脚本 FAIL） |
 | 从 raw 直接取材 | 「有没有料」不可机检 | 前提落到已建 source 页 |
 | 从面试资料建页 | 推荐答案不是真实观察 | 归 source / `queries/` |

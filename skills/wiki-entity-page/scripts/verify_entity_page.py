@@ -50,6 +50,10 @@ import glob
 import os
 import re
 import sys
+
+from pathlib import Path
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if (p / 'tools/wiki_citations.py').is_file())))
+from tools import wiki_citations as wc
 from collections import defaultdict
 
 # ---------- 常量：字段 ----------
@@ -713,6 +717,9 @@ def cmd_page(page_path, sources_root, wiki_root):
     def add(level, item, msg):
         results.append((level, item, msg))
 
+    for error in wc.errors(body or '', page_path):
+        add(FAIL, '引用链接', error)
+
     print('== 校验 %s ==' % page_path)
 
     if fm is None:
@@ -826,7 +833,7 @@ def cmd_page(page_path, sources_root, wiki_root):
         if not items:
             add(FAIL, '素材中的定位', '本节为空——它是本页核心，素材里最富的就是选型表/推荐表')
         for it in items:
-            has_pos = bool(POS_RE.search(it))
+            has_pos = bool(POS_RE.search(it)) or bool(wc.references(it))
             has_inf = 'INFERRED' in it
             if not has_pos and not has_inf:
                 add(WARN, '素材中的定位', '条目没有位置标注也没有 INFERRED 标记：%s' % it[:36])
@@ -906,7 +913,7 @@ def cmd_page(page_path, sources_root, wiki_root):
                 % '、'.join(sorted(variants)))
 
     # ---- 8. 位置标注机检 ----
-    pos_stats = {'ok': 0, 'fail': 0, 'warn': 0, 'out': len(out_marks)}
+    pos_stats = {'ok': len(wc.references(prose)), 'fail': 0, 'warn': 0, 'out': len(out_marks)}
     merged = '\n'.join(t for _, t in raw_texts)
     if not raws:
         add(WARN, 'sources', 'sources 为空，本页的位置标注无法回溯到原文')
